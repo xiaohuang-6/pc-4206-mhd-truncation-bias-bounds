@@ -1,0 +1,84 @@
+{
+  "problem": "PC-004206",
+  "problem_number": 4206,
+  "title": "Spectral-truncation, viscous-bias, and RMHD scaling-symmetry bounds for balanced strong MHD turbulence (audited finite-Re DNS partial result)",
+  "claim_type": "partial_result",
+  "which_open_part": "Establishes rigorous Galerkin truncation / dissipation-closure bounds, exact viscous-dissipation OLS bias and asymptotic inconsistency theorems, RMHD tearing-separation and alignment-geometry bounds, an exact OU+Alfven forcing injection theorem, and an audited reanalysis of 7 3D pseudospectral incompressible MHD DNS runs (Pm=1, B0=5, K_int*eta_K in [0.333, 1.150], Re_eff <= 4281 resolved). Does NOT settle the asymptotic -5/3 vs -3/2 inertial-range slope or asymptotic persistence of scale-dependent alignment as nu=eta->0.",
+  "main_results": {
+    "gs95_powerlaw_resolution_coeff": "[0.737787, 0.737788]",
+    "boldyrev_powerlaw_resolution_coeff": "[0.825481, 0.825482]",
+    "gauss_circle_jump_k4_vs_k5": "[1.4285, 1.4286]",
+    "incomplete_gamma_fmiss_beta6_gs95": {
+      "unresolved_K_int_xK_0.3330": "[0.21676, 0.21677]",
+      "unresolved_K_int_xK_0.4008": "[0.15087, 0.15088]",
+      "unresolved_reported_jensen_xK_0.4178": "[0.13767, 0.13768]",
+      "resolved_K_int_xK_1.1503": "[0.00224, 0.00225]"
+    },
+    "uniform_k_ols_asymptotic_bias_b6_rho05_xK115_g1": "-69/80 = -0.8625",
+    "min_N_half_gap_1_12_delta_0.1_b6_g1_xK115": {
+      "uniform_k": 4231,
+      "log_uniform": 3579
+    },
+    "min_N_half_gap_1_12_delta_0.01_b6_g1_xK115": {
+      "uniform_k": 29068,
+      "log_uniform": 16306
+    },
+    "rmhd_tearing_separation_threshold": "delta > 0 (zeta_res - zeta_D = 9*delta / (4*(1+delta)*(2+5*delta)); 2/21 at delta=1/8)",
+    "ou_alfven_injection_exact_g0": "64/145 in [0.441379, 0.441380] (vs 7-run mean 0.42971, 2.64% diff)",
+    "matched_nu_8e-4_slope_wide_shift": "-1.9441 -> -2.0690 (delta = -0.1248; D_tail 1.3222 -> 0.8668)",
+    "resolved_sequence_slope_wide": "-3.2971 -> -3.0832 -> -2.8989 (corr: -3.2579 -> -3.0577 -> -2.8842)",
+    "resolved_sequence_ols_bias_closure_resid": "[+0.0114, +0.0170]",
+    "resolved_N256_gamma_scan_p_range": "[0.9391, 2.5142] for gamma in [0.75, 2.00]",
+    "resolved_sequence_align_perp": "0.09538 -> 0.11245 -> 0.12164",
+    "resolved_sequence_kpar_slope": "0.71243 -> 0.77242 -> 0.80481 (kpar(30)/30 = (0.531..0.542)*b_rms/B0 vs 1/sqrt(3) = 0.5774)"
+  },
+  "honest_limits": [
+    "Does not decide asymptotic -5/3 vs -3/2 inertial-range slope as nu=eta->0.",
+    "Does not establish asymptotic persistence of scale-dependent alignment or tearing-mediated cascade (Rm_eff <= 4331 resolved vs ~1e5 onset).",
+    "Resolved DNS runs exhibit (p, gamma) collinearity under stretched-exponential dissipation fits, with strictly lower RMSE at gamma=0.75 than gamma=1.00.",
+    "Diagnostic alignment uses global-frame 2D velocity-magnetic increments rather than local-mean-field Elsasser increments.",
+    "Time-averaging windows in the shorter N=256 runs exhibit nonzero transient drift (especially matched_nu_N256_nu8.0e-4)."
+  ],
+  "verification": {
+    "script": "verify.sh",
+    "output": "check_output.txt",
+    "precision": "python-flint arb 80 decimal digits (>265 bits) with outward decimal rounding",
+    "data_archive": "data/dns_runs.json.gz",
+    "data_gz_sha256": "e21b7191075f74e434884f8802567b2689587fcdc29ae251c36900cf02e0be56",
+    "data_raw_sha256": "38c8da6fd5c3c004b16e4e6c15ad3349129ed1f6f0041a9cf35278645517068f",
+    "tamper_tests_passed": 5
+  },
+  "references": [
+    "https://doi.org/10.3847/1538-4357/ab8f2a",
+    "https://arxiv.org/abs/2006.04677",
+    "https://doi.org/10.1017/S0022377822000721",
+    "https://arxiv.org/abs/2010.00699",
+    "https://doi.org/10.1126/sciadv.abn7627",
+    "https://arxiv.org/abs/2210.10736",
+    "https://doi.org/10.1086/175121",
+    "https://doi.org/10.1103/PhysRevLett.96.115002",
+    "https://arxiv.org/abs/astro-ph/0511290",
+    "https://doi.org/10.1063/1.1761412",
+    "https://doi.org/10.1088/2041-8205/784/2/L20",
+    "https://arxiv.org/abs/1401.4177",
+    "https://doi.org/10.1103/PhysRevX.2.041005",
+    "https://arxiv.org/abs/1209.2011",
+    "https://doi.org/10.1093/mnras/stw3251",
+    "https://arxiv.org/abs/1606.00466",
+    "https://doi.org/10.1086/309213",
+    "https://arxiv.org/abs/astro-ph/0003403",
+    "https://doi.org/10.1103/PhysRevLett.70.3051",
+    "https://doi.org/10.1103/PhysRevLett.95.264502",
+    "https://arxiv.org/abs/nlin/0410064"
+  ],
+  "files": [
+    "README.md",
+    "proof.md",
+    "verify.py",
+    "verify.sh",
+    "check_output.txt",
+    "log.md",
+    "candidate.json",
+    "data/dns_runs.json.gz"
+  ]
+}
