@@ -3,12 +3,13 @@
   "problem_number": 4206,
   "title": "Spectral-truncation, viscous-bias, and RMHD scaling-symmetry bounds for balanced strong MHD turbulence (audited finite-Re DNS partial result)",
   "claim_type": "partial_result",
-  "which_open_part": "Establishes rigorous Galerkin truncation / dissipation-closure bounds, exact viscous-dissipation OLS bias and asymptotic inconsistency theorems, RMHD tearing-separation and alignment-geometry bounds, an exact OU+Alfven forcing injection theorem, and an audited reanalysis of 7 3D pseudospectral incompressible MHD DNS runs (Pm=1, B0=5, K_int*eta_K in [0.333, 1.150], Re_eff <= 4281 resolved). Does NOT settle the asymptotic -5/3 vs -3/2 inertial-range slope or asymptotic persistence of scale-dependent alignment as nu=eta->0.",
+  "which_open_part": "Establishes rigorous Galerkin truncation and per-shell modal dissipation-closure bounds (all retained shells incl. shell 43 at N=128) alongside shell-center statistics, exact viscous-dissipation OLS bias and asymptotic inconsistency theorems, RMHD tearing-separation (model scaling factor) and corrected alignment-geometry bounds (incl. collinear cases), an exact linearized OU+Alfven forcing injection theorem, and an audited finite-sample reanalysis of 7 3D pseudospectral incompressible MHD DNS runs (Pm=1, B0=5, K_int*eta_K in [0.333, 1.150], Re_eff <= 4281 resolved). Does NOT settle the asymptotic -5/3 vs -3/2 inertial-range slope or asymptotic persistence of scale-dependent alignment as nu=eta->0.",
   "main_results": {
     "gs95_powerlaw_resolution_coeff": "[0.737787, 0.737788]",
     "boldyrev_powerlaw_resolution_coeff": "[0.825481, 0.825482]",
     "gauss_circle_jump_k4_vs_k5": "[1.4285, 1.4286]",
-    "incomplete_gamma_fmiss_beta6_gs95": {
+    "n128_extra_retained_shell43": "N_2D(43)=40, k_perp^2 in [1808, 1818]",
+    "incomplete_gamma_fmiss_conditional_model_beta6_gs95": {
       "unresolved_K_int_xK_0.3330": "[0.21676, 0.21677]",
       "unresolved_K_int_xK_0.4008": "[0.15087, 0.15088]",
       "unresolved_reported_jensen_xK_0.4178": "[0.13767, 0.13768]",
@@ -23,30 +24,34 @@
       "uniform_k": 29068,
       "log_uniform": 16306
     },
-    "rmhd_tearing_separation_threshold": "delta > 0 (zeta_res - zeta_D = 9*delta / (4*(1+delta)*(2+5*delta)); 2/21 at delta=1/8)",
-    "ou_alfven_injection_exact_g0": "64/145 in [0.441379, 0.441380] (vs 7-run mean 0.42971, 2.64% diff)",
-    "matched_nu_8e-4_slope_wide_shift": "-1.9441 -> -2.0690 (delta = -0.1248; D_tail 1.3222 -> 0.8668)",
+    "rmhd_tearing_separation_threshold": "delta > 0 (zeta_res - zeta_D = 9*delta / (4*(1+delta)*(2+5*delta)); 2/21 at delta=1/8; bare scaling factor at Rm=4331.14, Pm=1 in [1.8211, 1.8212] within model assumptions)",
+    "prop32_collinear_example": "a=(2,0,0), b=(1,0,0): sigma_c=4/5, sigma_r=3/5, sin(theta^ub)=sin(theta)=0",
+    "ou_alfven_injection_linearized_model_g0": "64/145 in [0.441379, 0.441380] (model-level check vs 7-run mean eps 0.42971 [2.64% diff] and budget proxy P_in_ols 0.44152 [range 0.3716..0.5257])",
+    "unresolved_modal_ceilings_alpha_max": "N128: <=2.0040 (sc 1.9630), N192: <=1.9065 (sc 1.8852), N256: <=1.8071 (sc 1.7933)",
+    "matched_nu_8e-4_slope_wide_shift": "default: -1.9441 -> -2.0690 (delta = -0.1248; D_tail 1.3222 -> 0.8668); common [4,32] corr delta=-0.0617; common [5,22] corr delta=-0.0327",
     "resolved_sequence_slope_wide": "-3.2971 -> -3.0832 -> -2.8989 (corr: -3.2579 -> -3.0577 -> -2.8842)",
     "resolved_sequence_ols_bias_closure_resid": "[+0.0114, +0.0170]",
-    "resolved_N256_gamma_scan_p_range": "[0.9391, 2.5142] for gamma in [0.75, 2.00]",
+    "resolved_N256_gamma_scan_p_range": "[0.9391, 2.5142] for gamma in [0.75, 2.00] (finite-sample fit sensitivity)",
     "resolved_sequence_align_perp": "0.09538 -> 0.11245 -> 0.12164",
     "resolved_sequence_kpar_slope": "0.71243 -> 0.77242 -> 0.80481 (kpar(30)/30 = (0.531..0.542)*b_rms/B0 vs 1/sqrt(3) = 0.5774)"
   },
   "honest_limits": [
     "Does not decide asymptotic -5/3 vs -3/2 inertial-range slope as nu=eta->0.",
-    "Does not establish asymptotic persistence of scale-dependent alignment or tearing-mediated cascade (Rm_eff <= 4331 resolved vs ~1e5 onset).",
-    "Resolved DNS runs exhibit (p, gamma) collinearity under stretched-exponential dissipation fits, with strictly lower RMSE at gamma=0.75 than gamma=1.00.",
+    "Does not establish asymptotic persistence of scale-dependent alignment or tearing-mediated cascade (bare Rm_eff=4331.14 model factor omits O(1) prefactors and unmeasured l_CB).",
+    "Incomplete-gamma missed-dissipation fractions are conditional on the prescribed continuum model E=A*k^-p*exp(-beta*(k*eta_K)^gamma), not measured out-of-box dissipation.",
+    "Corollary 1.1 establishes only an excess somewhere above the anchored shell k_1, not necessarily near the cutoff K.",
+    "Finite-sample resolved DNS fits exhibit strong (p, gamma) sensitivity to the assumed stretched-exponential cutoff model, lack per-snapshot spectral uncertainties, and lack local-mean-field chi or an S2^u plateau confirming a strong cascade.",
     "Diagnostic alignment uses global-frame 2D velocity-magnetic increments rather than local-mean-field Elsasser increments.",
-    "Time-averaging windows in the shorter N=256 runs exhibit nonzero transient drift (especially matched_nu_N256_nu8.0e-4)."
+    "Time-averaging windows exhibit substantial transient drift (especially matched_nu_N256_nu8.0e-4, unresolved runs, and shorter N=256 runs), and direct forcing work <u.f_u+b.f_b> is not archived."
   ],
   "verification": {
     "script": "verify.sh",
     "output": "check_output.txt",
-    "precision": "python-flint arb 80 decimal digits (>265 bits) with outward decimal rounding",
+    "precision": "python-flint arb 80 decimal digits (>265 bits) with outward decimal rounding and 1e-6 rel + 1e-12 abs JSON margin",
     "data_archive": "data/dns_runs.json.gz",
     "data_gz_sha256": "e21b7191075f74e434884f8802567b2689587fcdc29ae251c36900cf02e0be56",
     "data_raw_sha256": "38c8da6fd5c3c004b16e4e6c15ad3349129ed1f6f0041a9cf35278645517068f",
-    "tamper_tests_passed": 5
+    "tamper_tests_passed": 7
   },
   "references": [
     "https://doi.org/10.3847/1538-4357/ab8f2a",

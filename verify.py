@@ -2,23 +2,28 @@
 """
 Certified verification script for PC-004206 partial result:
   - Theorem 1: Exact 2/3-rule spherical Galerkin dealiasing energy conservation,
-    dissipation-closure & forced-flattening inequalities, incomplete-Gamma
-    missed-dissipation bounds, Gauss-circle shell-multiplicity correction,
-    and Jensen-inequality inflation of sample-averaged k_max * eta_K.
+    rigorous per-shell modal dissipation-closure bounds (all retained shells
+    incl. shell 43 at N=128) alongside shell-center statistics, conditional
+    incomplete-Gamma missed-dissipation model fractions, Gauss-circle
+    shell-multiplicity correction, and Jensen-inequality inflation of
+    sample-averaged k_max * eta_K.
   - Theorem 2: Exact weighted log-log OLS viscous-dissipation bias identity,
     continuum closed-form bias functions Phi_gamma(delta) (uniform-k) and
     Phi_gamma^log(delta) (log-uniform), exact asymptotic limits (O(1)
     inconsistency vs O(1/ln^2(1/delta))), and certified minimum grid sizes
     N_min to separate GS95 (-5/3) from Boldyrev (-3/2).
   - Theorem 3: Exact one-parameter RMHD rescaling-symmetry family (including
-    exact delta > 0 tearing-separation threshold), exact pointwise
-    alignment--cross-helicity--residual-energy inequalities, exact OU +
-    Alfven-wave detuning Langevin injection theorem (continuous and discrete),
-    and global-frame magnetic-field-line-wandering broadening of k_par_rms.
-  - Theorem 4: Audited reanalysis of all 7 sanitized 3D MHD DNS runs stored
-    in data/dns_runs.json.gz (3 unresolved initial runs, 1 matched-nu
-    refinement run, and 3 resolved runs with K*eta_K in [1.098, 1.150]).
-  - Negative / tamper self-tests verifying the verifier rejects corrupted data.
+    exact delta > 0 tearing-separation threshold; finite-Rm factor scoped to
+    model assumptions), exact pointwise alignment--cross-helicity--residual-
+    energy inequalities (incl. collinear equality cases such as a=(2,0,0),
+    b=(1,0,0)), exact OU + Alfven-wave detuning Langevin injection theorem
+    (continuous and discrete, model assumptions stated), and global-frame
+    magnetic-field-line-wandering broadening of k_par_rms.
+  - Theorem 4: Audited finite-sample reanalysis of all 7 sanitized 3D MHD DNS
+    runs stored in data/dns_runs.json.gz (3 unresolved initial runs, 1
+    matched-nu refinement run with common-wavenumber comparison and transient
+    caveats, and 3 resolved runs with K_int*eta_K in [1.098, 1.150]).
+  - Negative / tamper self-tests (with unexpected-pass check outside handler).
 
 All analytical bounds and limits are certified using 265-bit (dps=80)
 python-flint ball arithmetic (flint.arb) with strict outward decimal rounding.
@@ -38,6 +43,7 @@ import pathlib
 import random
 import sys
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, getcontext
+from fractions import Fraction
 
 import flint
 
@@ -77,19 +83,42 @@ def assert_arb_eq(a: arb, b: arb, tol: str = "1e-50", msg: str = "") -> None:
     assert diff.upper() < arb(tol), f"arb mismatch {msg}: |a-b|={diff}, tol={tol}"
 
 
-def shell_counts(N: int) -> list[int]:
-    """Exact 2D lattice counts N_2D(kp) for kp = lround(sqrt(kx^2+ky^2)) inside |k|<N/3."""
+def json_ulp_ball(x: float) -> arb:
+    """Enclose a JSON float printed at ~8 sig. digits with conservative 1e-6 rel + 1e-12 abs margin."""
+    val = arb(repr(x))
+    rad = abs(val) * arb("1e-6") + arb("1e-12")
+    return arb(val.mid(), val.rad() + rad)
+
+
+def exact_shell_stats(N: int) -> dict[int, tuple[int, int, int]]:
+    """Exact 2D lattice shell stats {kp: (N_2D, min_kp2, max_kp2)} for 0 < kx^2+ky^2 < (N/3)^2."""
     kmax = N // 3
-    k_d2 = (N / 3.0) ** 2
-    cnt = [0] * (kmax + 1)
-    for kx in range(-kmax, kmax + 1):
-        for ky in range(-kmax, kmax + 1):
+    N2 = N * N
+    raw: dict[int, list[int]] = {}
+    for kx in range(-(kmax + 1), kmax + 2):
+        for ky in range(-(kmax + 1), kmax + 2):
             kp2 = kx * kx + ky * ky
-            if kp2 >= k_d2:
+            if kp2 == 0 or 9 * kp2 >= N2:
                 continue
             kp = int(math.floor(math.sqrt(kp2) + 0.5))
-            if 1 <= kp <= kmax:
-                cnt[kp] += 1
+            assert abs(kp - math.sqrt(kp2)) < 0.5, f"half-integer rounding ambiguity at kp2={kp2}"
+            if kp not in raw:
+                raw[kp] = [0, kp2, kp2]
+            raw[kp][0] += 1
+            if kp2 < raw[kp][1]:
+                raw[kp][1] = kp2
+            if kp2 > raw[kp][2]:
+                raw[kp][2] = kp2
+    return {k: (v[0], v[1], v[2]) for k, v in sorted(raw.items())}
+
+
+def shell_counts(N: int) -> list[int]:
+    """Exact 2D lattice counts N_2D(kp) for kp in [0..K_int] inside 9*(kx^2+ky^2) < N^2."""
+    kmax = N // 3
+    st = exact_shell_stats(N)
+    cnt = [0] * (kmax + 1)
+    for kp in range(1, kmax + 1):
+        cnt[kp] = st[kp][0]
     return cnt
 
 
@@ -199,7 +228,13 @@ def verify_theorem_1_galerkin() -> dict:
     print(f"GS95 pure-power-law coeff (2/3)^(3/4) in [{gs_coef_lo}, {gs_coef_hi}]")
     print(f"B06  pure-power-law coeff (3/4)^(2/3) in [{b06_coef_lo}, {b06_coef_hi}]")
 
-    # 1b. Certified Gauss-circle lround counts (k=4 vs k=5 sawtooth)
+    # 1b. Certified Gauss-circle lround counts (k=4 vs k=5 sawtooth) and exact max retained shell (incl. shell 43 at N=128)
+    st128 = exact_shell_stats(128)
+    st192 = exact_shell_stats(192)
+    st256 = exact_shell_stats(256)
+    assert max(st128) == 43 and st128[43] == (40, 1808, 1818)
+    assert max(st192) == 64 and max(st256) == 85
+    assert st128[1][1:] == (1, 2) and st128[2][1:] == (4, 5) and st128[3][1:] == (8, 10)
     c256 = shell_counts(256)
     c128 = shell_counts(128)
     assert c256[4] == 32 and c256[5] == 28 and c128[4] == 32 and c128[5] == 28
@@ -210,6 +245,11 @@ def verify_theorem_1_galerkin() -> dict:
         f"Gauss-circle lround counts: N2D(4)={c256[4]} (ratio [{floor_str(r4,4)}, {ceil_str(r4,4)}]), "
         f"N2D(5)={c256[5]} (ratio [{floor_str(r5,4)}, {ceil_str(r5,4)}]), "
         f"jump N2D(4)/4 / (N2D(5)/5) in [{floor_str(jump45,4)}, {ceil_str(jump45,4)}]"
+    )
+    print(
+        f"Exact retained max rounded shell (9*(kx^2+ky^2) < N^2): "
+        f"N=128 -> K_max={max(st128)} (extra shell 43: N2D={st128[43][0]}, kp2 in [{st128[43][1]}, {st128[43][2]}]), "
+        f"N=192 -> K_max={max(st192)}, N=256 -> K_max={max(st256)}"
     )
 
     # 1c. Incomplete-Gamma missed dissipation Q(s, beta*xK) cross-checked with arb integration
@@ -242,7 +282,7 @@ def verify_theorem_1_galerkin() -> dict:
             "b06_b6_hi": ceil_str(q_b06, 5),
         }
     print(
-        f"Incomplete-Gamma f_miss(beta=6, gamma=1, p=5/3): "
+        f"Incomplete-Gamma f_miss (conditional on E=A*k^-p*exp(-beta*(k*eta_K)^gamma), beta=6, gamma=1, p=5/3): "
         f"xK=0.3330 in [{fmiss_table['0.3330']['gs95_b6_lo']}, {fmiss_table['0.3330']['gs95_b6_hi']}], "
         f"xK=0.4178 in [{fmiss_table['0.4178']['gs95_b6_lo']}, {fmiss_table['0.4178']['gs95_b6_hi']}], "
         f"xK=1.1503 in [{fmiss_table['1.1503']['gs95_b6_lo']}, {fmiss_table['1.1503']['gs95_b6_hi']}]"
@@ -253,7 +293,9 @@ def verify_theorem_1_galerkin() -> dict:
         "gauss_circle_n4": c256[4],
         "gauss_circle_n5": c256[5],
         "gauss_circle_jump_4_vs_5": [floor_str(jump45, 5), ceil_str(jump45, 5)],
-        "f_miss_table": fmiss_table,
+        "max_retained_shell": {"128": max(st128), "192": max(st192), "256": max(st256)},
+        "n128_shell43": {"N2D": st128[43][0], "min_kp2": st128[43][1], "max_kp2": st128[43][2]},
+        "f_miss_table_conditional_model": fmiss_table,
     }
 
 
@@ -389,12 +431,52 @@ def verify_theorem_3_rmhd_alignment_forcing() -> dict:
     tear_raw = Rm_max_res ** (arb(2) / arb(21))
     tear_pm1 = tear_raw * (arb(2) ** (arb(-2) / arb(7)))
     print(
-        f"RMHD family verified (GS95 gap=0, B06/MS17 gap=2/21). At Rm=4331.14, Pm=1: "
+        f"RMHD family verified (GS95 gap=0, B06/MS17 gap=2/21). Model scaling factor at Rm=4331.14, Pm=1 (omitting O(1) prefactors & l_CB): "
         f"Rm^(2/21) in [{floor_str(tear_raw,4)}, {ceil_str(tear_raw,4)}], "
         f"with (1+Pm)^(-2/7) in [{floor_str(tear_pm1,4)}, {ceil_str(tear_pm1,4)}]"
     )
 
-    # 3b. Pointwise alignment--cross-helicity--residual-energy identities (2000 random 3D pairs)
+    # 3b. Pointwise alignment--cross-helicity--residual-energy identities (exact edge cases + 2000 random 3D pairs)
+    def check_prop32_exact(a: tuple[int, int, int], b: tuple[int, int, int]) -> tuple[Fraction, Fraction, Fraction, Fraction]:
+        zp = tuple(a[i] + b[i] for i in range(3))
+        zm = tuple(a[i] - b[i] for i in range(3))
+        a2 = Fraction(sum(x * x for x in a))
+        b2 = Fraction(sum(x * x for x in b))
+        zp2 = Fraction(sum(x * x for x in zp))
+        zm2 = Fraction(sum(x * x for x in zm))
+        assert a2 > 0 and b2 > 0 and zp2 > 0 and zm2 > 0
+        cx = a[1] * b[2] - a[2] * b[1]
+        cy = a[2] * b[0] - a[0] * b[2]
+        cz = a[0] * b[1] - a[1] * b[0]
+        c2 = Fraction(cx * cx + cy * cy + cz * cz)
+        sc = (zp2 - zm2) / (zp2 + zm2)
+        sr = (a2 - b2) / (a2 + b2)
+        s2_ub = c2 / (a2 * b2)
+        s2_z = (4 * c2) / (zp2 * zm2)
+        assert sc * sc + sr * sr == 1 - 4 * c2 / ((a2 + b2) ** 2) <= 1
+        assert s2_ub == (1 - sc * sc - sr * sr) / (1 - sr * sr)
+        assert s2_z == (1 - sc * sc - sr * sr) / (1 - sc * sc)
+        noncol = (c2 > 0)
+        # Corrected equivalence for all nonzero pairs with |z^pm| > 0:
+        assert (s2_ub >= s2_z) == ((abs(sr) >= abs(sc)) or (not noncol))
+        assert (s2_ub == s2_z) == ((abs(sr) == abs(sc)) or (not noncol))
+        assert (s2_ub > s2_z) == (noncol and (abs(sr) > abs(sc)))
+        if noncol:
+            assert (s2_ub >= s2_z) == (abs(sr) >= abs(sc))
+        return sc, sr, s2_ub, s2_z
+
+    # Explicit collinear pair requested by review: a=(2,0,0), b=(1,0,0)
+    sc_ex, sr_ex, s2ub_ex, s2z_ex = check_prop32_exact((2, 0, 0), (1, 0, 0))
+    assert sc_ex == Fraction(4, 5) and sr_ex == Fraction(3, 5)
+    assert abs(sr_ex) < abs(sc_ex) and s2ub_ex == 0 and s2z_ex == 0
+    # Additional collinear and noncollinear exact edge cases
+    check_prop32_exact((4, 0, 0), (1, 0, 0))   # collinear, |sr|=15/17 > 8/17=|sc|, sin=0
+    check_prop32_exact((2, 0, 0), (-1, 0, 0))  # antiparallel, |sr|=3/5 < 4/5=|sc|, sin=0
+    check_prop32_exact((2, 1, 0), (1, 0, 0))   # noncollinear equality |sr|=|sc|=2/3, sin^2=1/5
+    check_prop32_exact((2, 0, 0), (0, 2, 0))   # orthogonal equality |sr|=|sc|=0, sin^2=1
+    check_prop32_exact((1, 1, 0), (1, 0, 0))   # noncollinear |sr|=1/3 < 2/3=|sc|, sin^2_ub=1/2 < 4/5=sin^2_z
+    check_prop32_exact((3, 1, 0), (1, 0, 0))   # noncollinear |sr|=9/11 > 6/11=|sc|, sin^2_ub=1/10 > 4/85=sin^2_z
+
     rng = random.Random(4206)
     max_err = 0.0
     for _ in range(2000):
@@ -406,7 +488,6 @@ def verify_theorem_3_rmhd_alignment_forcing() -> dict:
         b2 = sum(x * x for x in b)
         zp2 = sum(x * x for x in zp)
         zm2 = sum(x * x for x in zm)
-        dot = sum(x * y for x, y in zip(a, b))
         cx = a[1] * b[2] - a[2] * b[1]
         cy = a[2] * b[0] - a[0] * b[2]
         cz = a[0] * b[1] - a[1] * b[0]
@@ -425,13 +506,17 @@ def verify_theorem_3_rmhd_alignment_forcing() -> dict:
             assert math.sqrt(sin2_ub) <= min(1.0, 2.0 * math.sqrt(RE) / abs(1.0 - RE) * math.sqrt(sin2_z)) + 1e-12
         if abs(RA - 1.0) > 1e-12:
             assert math.sqrt(sin2_z) <= min(1.0, 2.0 * math.sqrt(RA) / abs(1.0 - RA) * math.sqrt(sin2_ub)) + 1e-12
-        if abs(sc) > abs(sr) + 1e-12:
-            assert sin2_ub < sin2_z + 1e-12
-        elif abs(sr) > abs(sc) + 1e-12:
-            assert sin2_ub > sin2_z - 1e-12
+        if c2 > 1e-24:
+            if abs(sc) > abs(sr) + 1e-12:
+                assert sin2_ub < sin2_z + 1e-12
+            elif abs(sr) > abs(sc) + 1e-12:
+                assert sin2_ub > sin2_z - 1e-12
         max_err = max(max_err, err1, err2, err3)
     assert max_err < 1e-13
-    print(f"Alignment--cross-helicity--residual-energy identities passed 2000 random 3D tests (max_err={max_err:.2e})")
+    print(
+        f"Prop 3.2 verified: exact collinear a=(2,0,0), b=(1,0,0) -> sigma_c={sc_ex}, sigma_r={sr_ex}, "
+        f"sin(theta^ub)=sin(theta)=0; + 6 exact edge cases + 2000 random 3D tests (max_err={max_err:.2e})"
+    )
 
     # 3c. Exact OU forcing + Alfven-wave detuning Langevin injection theorem
     nf = sum(1 for kx in range(-2, 3) for ky in range(-2, 3) if 0.9 <= math.sqrt(kx * kx + ky * ky) <= 2.1)
@@ -463,7 +548,7 @@ def verify_theorem_3_rmhd_alignment_forcing() -> dict:
     P_cont_005 = 8.0 * 0.4 / 0.5 * (0.05 + 2.0) / ((0.05 + 2.0) ** 2 + 25.0)
     assert abs(P_disc - P_cont_005) < 1e-4
     print(
-        f"OU+Alfven injection: nf={nf}, P(B0=0,g->0+)=8*eps_nom=16/5=3.2, "
+        f"Linearized OU+Alfven model: nf={nf}, P(B0=0,g->0+)=8*eps_nom=16/5=3.2, "
         f"detuning=4/29=[{floor_str(detune_fac,5)}, {ceil_str(detune_fac,5)}], "
         f"P(g->0+)=64/145=[{floor_str(P_alfven_g0,6)}, {ceil_str(P_alfven_g0,6)}], "
         f"P(g=0.07228) in [{floor_str(P_alfven_gemp,5)}, {ceil_str(P_alfven_gemp,5)}], "
@@ -471,8 +556,16 @@ def verify_theorem_3_rmhd_alignment_forcing() -> dict:
     )
     return {
         "rmhd_family": rmhd,
-        "tear_sep_Rm4331_raw": [floor_str(tear_raw, 4), ceil_str(tear_raw, 4)],
-        "tear_sep_Rm4331_Pm1": [floor_str(tear_pm1, 4), ceil_str(tear_pm1, 4)],
+        "tear_sep_Rm4331_raw_model_factor": [floor_str(tear_raw, 4), ceil_str(tear_raw, 4)],
+        "tear_sep_Rm4331_Pm1_model_factor": [floor_str(tear_pm1, 4), ceil_str(tear_pm1, 4)],
+        "prop32_collinear_example": {
+            "a": [2, 0, 0],
+            "b": [1, 0, 0],
+            "sigma_c": str(sc_ex),
+            "sigma_r": str(sr_ex),
+            "sin_theta_ub": "0",
+            "sin_theta": "0",
+        },
         "align_random_max_err": max_err,
         "ou_nf": nf,
         "ou_P_B0_zero": "3.2",
@@ -484,19 +577,23 @@ def verify_theorem_3_rmhd_alignment_forcing() -> dict:
 
 
 def verify_theorem_4_dns_audit(data: dict) -> dict:
-    """Audit all 7 DNS runs: fits, Jensen inflation, tail pile-up, exp-fit degeneracy, OLS bias, wandering."""
-    print("\n=== THEOREM 4: AUDITED 7-RUN DNS REANALYSIS ===")
+    """Audit all 7 DNS runs: fits, modal vs shell-center ceilings, Jensen inflation, tail stats, cutoff sensitivity, wandering, budget proxies."""
+    print("\n=== THEOREM 4: AUDITED 7-RUN FINITE-SAMPLE DNS REANALYSIS ===")
     runs = data["runs"]
-    assert len(runs) == 7
+    assert len(runs) == 7, f"expected 7 runs, got {len(runs)}"
     results = {}
     eps_tots = []
+    pins_ols = []
+    pins_end = []
+    run_map = {}
     for r in runs:
         rid = r["run_id"]
+        run_map[rid] = r
         N = r["N"]
         K = N // 3
         kd = N / 3.0
         nu = r["nu"]
-        assert r["eta"] == nu
+        assert r["eta"] == nu, f"Pm != 1 in {rid}"
         d = r["diagnostics"]
         eps_tot = d["eps_u"] + d["eps_b"]
         eps_tots.append(eps_tot)
@@ -511,28 +608,32 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
         assert abs(eps_ts_mean - eps_tot) < 5e-5, f"eps_tot mismatch {rid}"
         k_eta_jensen_lhs = sum(kd * ((nu ** 3 / ts_eps[j]) ** 0.25) for j in avg_idx) / len(avg_idx)
         k_eta_jensen_rhs = kd * ((nu ** 3 / eps_mean_safe(eps_ts_mean)) ** 0.25)
-        assert k_eta_jensen_lhs > k_eta_jensen_rhs
+        assert k_eta_jensen_lhs > k_eta_jensen_rhs, f"Jensen inequality failed {rid}"
         assert abs(k_eta_jensen_lhs - d["k_max_eta_K"]) < 1e-5, f"k_eta mismatch {rid}"
         jensen_pct = (k_eta_jensen_lhs / k_eta_jensen_rhs - 1.0) * 100.0
         xK_int = K * eta_mean
 
-        # Check exact fit reproduction against solve.cpp JSON fits
+        # Check exact fit reproduction against archived JSON fits
         kp = r["k_perp"]
         Et = r["E_tot"]
         fw = loglog_fit_window(kp, Et, 4.0, max(6.0, 0.50 * K))
         fm = loglog_fit_window(kp, Et, 5.0, max(6.0, 0.35 * K))
-        assert fw[3] == r["fits"]["E_perp_wide"]["n_pts"]
-        assert fm[3] == r["fits"]["E_perp_mid"]["n_pts"]
-        assert abs(fw[0] - r["fits"]["E_perp_wide"]["slope"]) < 1e-5
-        assert abs(fm[0] - r["fits"]["E_perp_mid"]["slope"]) < 1e-5
+        assert fw[3] == r["fits"]["E_perp_wide"]["n_pts"], f"E_perp_wide n_pts mismatch {rid}"
+        assert fm[3] == r["fits"]["E_perp_mid"]["n_pts"], f"E_perp_mid n_pts mismatch {rid}"
+        assert abs(fw[0] - r["fits"]["E_perp_wide"]["slope"]) < 1e-5, f"E_perp_wide slope mismatch {rid}"
+        assert abs(fm[0] - r["fits"]["E_perp_mid"]["slope"]) < 1e-5, f"E_perp_mid slope mismatch {rid}"
         f_cb = loglog_fit_window(kp, r["k_par_rms"], 4.0, max(6.0, 0.50 * K))
-        assert abs(f_cb[0] - r["fits"]["critical_balance_kpar"]["slope"]) < 1e-5
+        assert abs(f_cb[0] - r["fits"]["critical_balance_kpar"]["slope"]) < 1e-5, f"kpar slope mismatch {rid}"
         dx = 2.0 * math.pi / N
         r_lo = max(2.0 * dx, 0.05) - 1e-7  # accounts for 8-digit JSON print of r_perp = 2*dx at N=128
         r_hi = math.pi * 0.5
         f_ap = loglog_fit_window(r["r_perp"], r["sin_theta_perp"], r_lo, r_hi)
-        assert f_ap[3] == r["fits"]["align_perp"]["n_pts"]
-        assert abs(f_ap[0] - r["fits"]["align_perp"]["slope"]) < 1e-5
+        assert f_ap[3] == r["fits"]["align_perp"]["n_pts"], f"align_perp n_pts mismatch {rid}"
+        assert abs(f_ap[0] - r["fits"]["align_perp"]["slope"]) < 1e-5, f"align_perp slope mismatch {rid}"
+
+        # Confirm all integer |k_z| bins are retained in E_kz
+        E_diag = d["Eu"] + d["Eb"]
+        assert abs(sum(r["E_kz"]) - E_diag) < 1e-5, f"E_kz sum mismatch {rid}: {sum(r['E_kz'])} vs {E_diag}"
 
         # Exact S2 Elsasser identity check across all lags: 0.5*(S2+ + S2-) == S2u + S2b
         max_s2_err = 0.0
@@ -541,19 +642,21 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             max_s2_err = max(max_s2_err, err)
         assert max_s2_err < 1e-6, f"S2 identity err {rid}: {max_s2_err}"
 
-        # Gauss-circle corrected spectrum
-        c2 = shell_counts(N)
+        # Exact lattice shell stats (incl. shell 43 at N=128) & Gauss-circle corrected spectrum
+        st = exact_shell_stats(N)
+        max_shell = max(st)
+        c2 = {k: v[0] for k, v in st.items()}
         Ec = [e * (2.0 * math.pi * k) / c2[int(k)] for k, e in zip(kp, Et)]
         fw_c = loglog_fit_window(kp, Ec, 4.0, max(6.0, 0.50 * K))
         fm_c = loglog_fit_window(kp, Ec, 5.0, max(6.0, 0.35 * K))
 
-        # Dissipation fractions & discrete forced-flattening slope ceiling alpha_max (anchored at k=4)
-        eps_perp_tot = sum(2.0 * nu * k * k * e for k, e in zip(kp, Et))
-        eps_perp_ge4 = sum(2.0 * nu * k * k * e for k, e in zip(kp, Et) if k >= 4)
+        # (A) Shell-center statistics over stored JSON bins [1..K_int] (omits shell 43 at N=128)
+        eps_perp_sc = sum(2.0 * nu * k * k * e for k, e in zip(kp, Et))
+        eps_perp_ge4_sc = sum(2.0 * nu * k * k * e for k, e in zip(kp, Et) if k >= 4)
         eps_par_tot = sum(2.0 * nu * z * z * e for z, e in zip(r["kz"], r["E_kz"]))
         C_K_36 = sum(Ec[k - 1] * (k ** (5.0 / 3.0)) for k in (3, 4, 5, 6)) / 4.0 / (eps_tot ** (2.0 / 3.0))
 
-        def diss_ratio(E_anchor: float, alpha: float) -> float:
+        def diss_ratio_sc(E_anchor: float, alpha: float) -> float:
             return sum(
                 2.0 * nu * k * k * E_anchor * ((k / 4.0) ** (-alpha)) * (c2[int(k)] / (2.0 * math.pi * k))
                 for k in kp
@@ -561,16 +664,74 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             ) / eps_tot
 
         lo_a, hi_a = -2.0, 5.0
-        target = eps_perp_ge4 / eps_tot
+        target_sc = eps_perp_ge4_sc / eps_tot
         for _ in range(80):
             mid_a = 0.5 * (lo_a + hi_a)
-            if diss_ratio(Ec[3], mid_a) >= target:
+            if diss_ratio_sc(Ec[3], mid_a) >= target_sc:
                 lo_a = mid_a
             else:
                 hi_a = mid_a
-        alpha_max_k4 = lo_a
+        alpha_max_k4_sc = lo_a
 
-        # High-k tail pile-up diagnostics: D(K-5)/D(K//2) where D(k) = k^2 * Ec(k), and ratio vs k^-5/3
+        # (B) Rigorous per-shell modal bounds in arb (with JSON rounding margin) over ALL retained shells [4..max_shell]
+        nu_a = arb(repr(nu))
+        eps_a = json_ulp_ball(d["eps_u"]) + json_ulp_ball(d["eps_b"])
+        eps_par_a = arb(0)
+        for z, ez in zip(r["kz"], r["E_kz"]):
+            eps_par_a += arb(2) * nu_a * arb(int(z) * int(z)) * json_ulp_ball(ez)
+        f_perp_phys_a = (eps_a - eps_par_a) / eps_a
+        eps_13_lb = arb(0)
+        eps_13_ub = arb(0)
+        eps_ge4_bins_lb = arb(0)
+        for k, e in zip(kp, Et):
+            ki = int(k)
+            eb = json_ulp_ball(e)
+            if ki <= 3:
+                eps_13_lb += arb(2) * nu_a * arb(st[ki][1]) * eb
+                eps_13_ub += arb(2) * nu_a * arb(st[ki][2]) * eb
+            else:
+                eps_ge4_bins_lb += arb(2) * nu_a * arb(st[ki][1]) * eb
+        f_ge4_phys_lb_a = (eps_a - eps_par_a - eps_13_ub) / eps_a
+        f_ge4_phys_ub_a = (eps_a - eps_par_a - eps_13_lb) / eps_a
+        f_ge4_bins_lb_a = eps_ge4_bins_lb / eps_a
+        f_lb_dec = max(arb_bounds_dec(f_ge4_phys_lb_a)[0], arb_bounds_dec(f_ge4_bins_lb_a)[0])
+        f_ub_dec = arb_bounds_dec(f_ge4_phys_ub_a)[1]
+        assert f_lb_dec <= f_ub_dec, f"modal f_ge4 bound inversion {rid}: {f_lb_dec} > {f_ub_dec}"
+
+        Ec4_a = json_ulp_ball(Et[3]) * (arb(2) * arb.pi() * arb(4)) / arb(st[4][0])
+        Ec4_hi = arb(str(arb_bounds_dec(Ec4_a)[1]))
+        eps_lo = arb(str(arb_bounds_dec(eps_a)[0]))
+        f_lb_arb = arb(str(f_lb_dec))
+
+        def diss_ratio_modal_ub(alpha_arb: arb) -> arb:
+            tot = arb(0)
+            for k in range(4, max_shell + 1):
+                tot += (
+                    arb(2)
+                    * nu_a
+                    * arb(st[k][2])
+                    * Ec4_hi
+                    * ((arb(k) / arb(4)) ** (-alpha_arb))
+                    * (arb(st[k][0]) / (arb(2) * arb.pi() * arb(k)))
+                )
+            return tot / eps_lo
+
+        assert diss_ratio_modal_ub(arb(-2)).lower() > f_lb_arb.upper(), f"modal ceiling bracket low fail {rid}"
+        assert diss_ratio_modal_ub(arb(5)).upper() < f_lb_arb.lower(), f"modal ceiling bracket high fail {rid}"
+        lo_m, hi_m = arb(-2), arb(5)
+        for _ in range(90):
+            mid_m = (lo_m + hi_m) / arb(2)
+            if diss_ratio_modal_ub(mid_m).upper() >= f_lb_arb.lower():
+                lo_m = mid_m
+            else:
+                hi_m = mid_m
+        alpha_max_modal_hi_f = float(arb_bounds_dec(hi_m)[1])
+
+        # Check where actual stored Ec(k) exceeds the anchored extrapolation E_c(4)*(k/4)^(-alpha_max_modal_hi)
+        excess_ratios = [(int(k), Ec[int(k) - 1] / (Ec[3] * ((k / 4.0) ** (-alpha_max_modal_hi_f)))) for k in kp if k >= 5]
+        max_excess_k, max_excess_ratio = max(excess_ratios, key=lambda t: t[1])
+
+        # High-k tail diagnostics: D(K-5)/D(K//2) where D(k) = k^2 * Ec(k), and ratio vs k^-5/3
         D = [k * k * e for k, e in zip(kp, Ec)]
         tail_ratio_D = D[K - 6] / D[K // 2 - 1]
         ref10 = Ec[9] * (10.0 ** (5.0 / 3.0))
@@ -586,7 +747,7 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             _, pg, bg, r2g, rmseg = ols3_exp(ks_fit, ys_fit, eta_mean, gv)
             gamma_scan[f"{gv:.2f}"] = {"p": round(pg, 4), "beta": round(bg, 4), "r2": round(r2g, 5), "rmse": round(rmseg, 4)}
 
-        # Exact OLS bias decomposition on wide window [4, floor(0.5*K)] using fitted (p_g1, beta_g1)
+        # Algebraic OLS bias identity check on wide window [4, floor(0.5*K)] using fitted (p_g1, beta_g1)
         ks_w = [k for k in kp if 4 <= k <= int(0.5 * K)]
         lks_w = [math.log(k) for k in ks_w]
         kes_w = [k * eta_mean for k in ks_w]
@@ -602,54 +763,80 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
         b_over_B0 = d["b_rms"] / r["B0"]
         wand_ratio_30 = kpar_over_k_30 / b_over_B0
 
-        # Peak local alignment exponent
+        # Peak local alignment exponent & S2^u local slope
         rp = r["r_perp"]
         stp = r["sin_theta_perp"]
         loc_gam = [math.log(stp[i + 1] / stp[i]) / math.log(rp[i + 1] / rp[i]) for i in range(len(rp) - 1)]
         s2u = r["S2_u"]
         loc_z2u = [math.log(s2u[i + 1] / s2u[i]) / math.log(rp[i + 1] / rp[i]) for i in range(len(rp) - 1)]
 
-        # Incomplete gamma computed directly in arb from JSON decimal strings (zero float intermediate)
-        eps_arb = arb(repr(d["eps_u"])) + arb(repr(d["eps_b"]))
-        nu_arb = arb(repr(nu))
-        xK_int_arb = arb(K) * ((nu_arb ** 3 / eps_arb) ** (arb(1) / arb(4)))
-        q_miss_6 = float(arb_bounds_dec(f_miss_arb(xK_int_arb, arb(5) / 3, arb(6), arb(1)))[1])
+        # Conditional incomplete-gamma model fraction in arb (with JSON rounding margin)
+        xK_int_a = arb(K) * ((nu_a ** 3 / eps_a) ** (arb(1) / arb(4)))
+        xK_exact_a = (arb(N) / arb(3)) * ((nu_a ** 3 / eps_a) ** (arb(1) / arb(4)))
+        q_miss_int_hi = ceil_str(f_miss_arb(xK_int_a, arb(5) / 3, arb(6), arb(1)), 5)
+        q_miss_exact_hi = ceil_str(f_miss_arb(xK_exact_a, arb(5) / 3, arb(6), arb(1)), 5)
 
-        # Stationarity drift over averaging window
+        # Stationarity drift and energy-budget proxy P_in = eps_bar + dE/dt over averaging window
         eu_ts = r["ts_Eu"]
         eb_ts = r["ts_Eb"]
+        t_vals = [ts_t[j] for j in avg_idx]
+        e_vals = [eu_ts[j] + eb_ts[j] for j in avg_idx]
+        eps_vals = [ts_eps[j] for j in avg_idx]
+        eps_std = math.sqrt(sum((x - eps_ts_mean) ** 2 for x in eps_vals) / max(1, len(eps_vals) - 1))
+        mt = sum(t_vals) / len(t_vals)
+        me = sum(e_vals) / len(e_vals)
+        dEdt_ols = sum((t - mt) * (e - me) for t, e in zip(t_vals, e_vals)) / sum((t - mt) ** 2 for t in t_vals)
+        dEdt_end = (e_vals[-1] - e_vals[0]) / (t_vals[-1] - t_vals[0])
+        P_in_ols = eps_tot + dEdt_ols
+        P_in_end = eps_tot + dEdt_end
+        pins_ols.append(P_in_ols)
+        pins_end.append(P_in_end)
         h = len(avg_idx) // 2
-        e1 = sum(eu_ts[j] + eb_ts[j] for j in avg_idx[:h]) / h
-        e2 = sum(eu_ts[j] + eb_ts[j] for j in avg_idx[h:]) / (len(avg_idx) - h)
-        p1 = sum(ts_eps[j] for j in avg_idx[:h]) / h
-        p2 = sum(ts_eps[j] for j in avg_idx[h:]) / (len(avg_idx) - h)
+        e1 = sum(e_vals[:h]) / h
+        e2 = sum(e_vals[h:]) / (len(avg_idx) - h)
+        p1 = sum(eps_vals[:h]) / h
+        p2 = sum(eps_vals[h:]) / (len(avg_idx) - h)
 
-        # Assert key qualitative separations
+        # Assert key finite-sample diagnostics
         if r["group"] == "resolution_followup":
-            assert beta_g1 > 5.5, f"expected strong viscous roll-off in {rid}"
+            assert beta_g1 > 5.5, f"expected strong viscous roll-off fit in {rid}"
             assert tail_ratio_D < 0.25, f"expected decaying tail in {rid}"
-            assert abs(resid_w) < 0.025, f"expected tight OLS bias closure in {rid}"
+            assert abs(resid_w) < 0.025, f"expected tight algebraic OLS residual in {rid}"
         elif r["group"] == "initial_sweep":
-            assert tail_ratio_D > 1.0, f"expected rising dissipation tail pile-up in {rid}"
-            assert fw_c[0] < -alpha_max_k4, f"expected slope steeper than alpha_max (forcing pile-up) in {rid}"
+            assert tail_ratio_D > 1.0, f"expected rising dissipation tail in {rid}"
+            assert fw_c[0] < -alpha_max_modal_hi_f, f"expected slope steeper than modal ceiling in {rid}"
+            assert max_excess_ratio > 1.0, f"expected excess above anchored extrapolation in {rid}"
 
         results[rid] = {
             "N": N,
             "K_int": K,
+            "max_retained_shell": max_shell,
             "nu": nu,
             "n_samples": r["n_samples"],
             "Re_eff": d["Re_eff"],
             "Rm_eff": d["Rm_eff"],
             "S_L": d["S_L"],
             "eps_tot": round(eps_tot, 6),
+            "eps_std": round(eps_std, 4),
+            "dEdt_ols": round(dEdt_ols, 4),
+            "dEdt_end": round(dEdt_end, 4),
+            "P_in_ols": round(P_in_ols, 4),
+            "P_in_end": round(P_in_end, 4),
             "k_eta_reported": d["k_max_eta_K"],
             "k_eta_mean_eps": round(k_eta_jensen_rhs, 5),
             "xK_int_mean_eps": round(xK_int, 5),
+            "wide_k_eta_range": [round(4.0 * eta_mean, 4), round(int(0.5 * K) * eta_mean, 4)],
             "jensen_infl_pct": round(jensen_pct, 2),
-            "eps_perp_frac": round(eps_perp_tot / eps_tot, 4),
+            "eps_perp_sc_frac": round(eps_perp_sc / eps_tot, 4),
+            "eps_perp_phys_frac_bounds": [floor_str(f_perp_phys_a, 5), ceil_str(f_perp_phys_a, 5)],
             "eps_par_frac": round(eps_par_tot / eps_tot, 4),
+            "f_ge4_sc": round(target_sc, 5),
+            "f_ge4_phys_bounds": [str(f_lb_dec.quantize(Decimal("0.00001"), rounding=ROUND_FLOOR)), str(f_ub_dec.quantize(Decimal("0.00001"), rounding=ROUND_CEILING))],
             "C_K_36": round(C_K_36, 4),
-            "alpha_max_k4": round(alpha_max_k4, 4),
+            "alpha_max_k4_sc": round(alpha_max_k4_sc, 4),
+            "alpha_max_k4_modal_bounds": [floor_str(lo_m, 4), ceil_str(hi_m, 4)],
+            "max_excess_ratio_modal": round(max_excess_ratio, 4),
+            "max_excess_k_modal": max_excess_k,
             "slope_wide_raw": round(fw[0], 5),
             "slope_wide_raw_se": round(fw[1], 5),
             "slope_wide_raw_r2": round(fw[2], 5),
@@ -661,7 +848,8 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             "slope_mid_corr": round(fm_c[0], 5),
             "tail_ratio_D": round(tail_ratio_D, 4),
             "pileup_ratio_Km5": round(pileup_ratio_k5, 4),
-            "q_miss_beta6_p53_hi": round(q_miss_6, 5),
+            "q_miss_cond_beta6_p53_Kint_hi": q_miss_int_hi,
+            "q_miss_cond_beta6_p53_Kexact_hi": q_miss_exact_hi,
             "expfit_g1": {"p": round(p_g1, 4), "beta": round(beta_g1, 4), "r2": round(r2_g1, 5), "rmse": round(rmse_g1, 4)},
             "expfit_gamma_scan": gamma_scan,
             "ols_bias_wide_g1": round(bias_w, 4),
@@ -683,33 +871,64 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             "max_s2_identity_err": max_s2_err,
         }
         print(
-            f"  {rid:27s} xK_int={xK_int:.4f} (jensen+{jensen_pct:4.2f}%) "
-            f"s_w_raw={fw[0]:+.4f} s_w_c={fw_c[0]:+.4f} alpha_max={alpha_max_k4:.3f} "
-            f"D_tail={tail_ratio_D:.3f} p_g1={p_g1:.3f} beta_g1={beta_g1:+.3f} "
-            f"bias_w={bias_w:+.3f} res={resid_w:+.4f} kpar30/k={kpar_over_k_30:.3f}"
+            f"  {rid:27s} K_max={max_shell:2d} xK_int={xK_int:.4f} (jensen+{jensen_pct:4.2f}%) "
+            f"s_w_c={fw_c[0]:+.4f} a_sc={alpha_max_k4_sc:.3f} a_mod<={ceil_str(hi_m,4)} "
+            f"exc={max_excess_ratio:.3f}@k={max_excess_k:2d} D_tail={tail_ratio_D:.3f} "
+            f"p_g1={p_g1:.3f} beta_g1={beta_g1:+.3f} P_ols={P_in_ols:.3f}"
         )
 
     eps_mean_7 = sum(eps_tots) / len(eps_tots)
+    p_in_ols_mean_7 = sum(pins_ols) / len(pins_ols)
+    p_in_end_mean_7 = sum(pins_end) / len(pins_end)
     p_g0 = float(arb(64) / arb(145))
     rel_err = abs(eps_mean_7 - p_g0) / p_g0
     assert rel_err < 0.04, f"7-run mean eps {eps_mean_7} far from 64/145={p_g0}"
-    print(f"7-run mean eps_tot = {eps_mean_7:.5f} vs exact OU+Alfven(gamma=0) 64/145 = {p_g0:.5f} (rel diff = {rel_err*100:.2f}%)")
+    print(
+        f"7-run mean eps_tot = {eps_mean_7:.5f}, budget proxy mean P_in_ols = {p_in_ols_mean_7:.5f} "
+        f"(range [{min(pins_ols):.4f}, {max(pins_ols):.4f}]), P_in_end = {p_in_end_mean_7:.5f} "
+        f"(range [{min(pins_end):.4f}, {max(pins_end):.4f}]); linearized OU+Alfven(gamma=0) = {p_g0:.5f} (eps rel diff = {rel_err*100:.2f}%)"
+    )
 
-    # Verify matched-nu=8e-4 steepening
+    # Verify matched-nu=8e-4 default-window AND common-physical-wavenumber comparison (within-fit OLS SEs only)
     s_192 = results["unresolved_N192_nu8.0e-4"]["slope_wide_raw"]
     s_256 = results["matched_nu_N256_nu8.0e-4"]["slope_wide_raw"]
-    assert s_256 < s_192 - 0.10
+    assert s_256 < s_192 - 0.10, "matched_nu default-window slope shift failed"
     d_192 = results["unresolved_N192_nu8.0e-4"]["tail_ratio_D"]
     d_256 = results["matched_nu_N256_nu8.0e-4"]["tail_ratio_D"]
-    assert d_256 < d_192
-    print(f"Matched-nu=8e-4 check: slope_wide {s_192:+.4f} -> {s_256:+.4f} (delta={s_256-s_192:+.4f}), D_tail {d_192:.3f} -> {d_256:.3f}")
-
-    # Verify (p, gamma) degeneracy on resolved N256_nu2.5e-3
-    gs = results["resolved_N256_nu2.5e-3"]["expfit_gamma_scan"]
-    assert gs["0.75"]["p"] < 1.0 < 1.5 < gs["1.00"]["p"] < 5.0 / 3.0 < gs["1.33"]["p"] < gs["2.00"]["p"]
-    assert gs["0.75"]["rmse"] < gs["1.00"]["rmse"] < gs["1.33"]["rmse"] < gs["2.00"]["rmse"]
+    assert d_256 < d_192, "matched_nu tail_ratio_D failed"
+    r192 = run_map["unresolved_N192_nu8.0e-4"]
+    r256 = run_map["matched_nu_N256_nu8.0e-4"]
+    c192 = shell_counts(192)
+    c256 = shell_counts(256)
+    Ec192 = [e * 2.0 * math.pi * k / c192[int(k)] for k, e in zip(r192["k_perp"], r192["E_tot"])]
+    Ec256 = [e * 2.0 * math.pi * k / c256[int(k)] for k, e in zip(r256["k_perp"], r256["E_tot"])]
+    common_windows = {}
+    for wname, lo, hi in [("[4,32]", 4, 32), ("[5,22]", 5, 22), ("[4,42]", 4, 42), ("[5,29]", 5, 29), ("[4,60]", 4, 60)]:
+        r1 = loglog_fit_window(r192["k_perp"], r192["E_tot"], lo, hi)
+        r2 = loglog_fit_window(r256["k_perp"], r256["E_tot"], lo, hi)
+        c1 = loglog_fit_window(r192["k_perp"], Ec192, lo, hi)
+        c2w = loglog_fit_window(r256["k_perp"], Ec256, lo, hi)
+        common_windows[wname] = {
+            "raw_192": round(r1[0], 4), "raw_192_se": round(r1[1], 4),
+            "raw_256": round(r2[0], 4), "raw_256_se": round(r2[1], 4),
+            "raw_delta": round(r2[0] - r1[0], 4),
+            "corr_192": round(c1[0], 4), "corr_192_se": round(c1[1], 4),
+            "corr_256": round(c2w[0], 4), "corr_256_se": round(c2w[1], 4),
+            "corr_delta": round(c2w[0] - c1[0], 4),
+        }
     print(
-        f"(p, gamma) degeneracy verified on resolved_N256_nu2.5e-3: "
+        f"Matched-nu=8e-4 default-window: slope_wide {s_192:+.4f} -> {s_256:+.4f} (delta={s_256-s_192:+.4f}), D_tail {d_192:.3f} -> {d_256:.3f} | "
+        f"common [4,32] corr: {common_windows['[4,32]']['corr_192']:+.4f}+/-{common_windows['[4,32]']['corr_192_se']:.4f} -> "
+        f"{common_windows['[4,32]']['corr_256']:+.4f}+/-{common_windows['[4,32]']['corr_256_se']:.4f} (delta={common_windows['[4,32]']['corr_delta']:+.4f}) | "
+        f"common [5,22] corr: delta={common_windows['[5,22]']['corr_delta']:+.4f}"
+    )
+
+    # Verify (p, gamma) cutoff-model sensitivity on resolved N256_nu2.5e-3
+    gs = results["resolved_N256_nu2.5e-3"]["expfit_gamma_scan"]
+    assert gs["0.75"]["p"] < 1.0 < 1.5 < gs["1.00"]["p"] < 5.0 / 3.0 < gs["1.33"]["p"] < gs["2.00"]["p"], "gamma scan p ordering failed"
+    assert gs["0.75"]["rmse"] < gs["1.00"]["rmse"] < gs["1.33"]["rmse"] < gs["2.00"]["rmse"], "gamma scan rmse ordering failed"
+    print(
+        f"(p, gamma) finite-sample fit sensitivity on resolved_N256_nu2.5e-3: "
         f"p(0.75)={gs['0.75']['p']} (rmse={gs['0.75']['rmse']}), "
         f"p(1.00)={gs['1.00']['p']} (rmse={gs['1.00']['rmse']}), "
         f"p(1.33)={gs['1.33']['p']} (rmse={gs['1.33']['rmse']}), "
@@ -718,8 +937,11 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
 
     return {
         "eps_mean_7": round(eps_mean_7, 6),
-        "ou_g0_rel_diff_pct": round(rel_err * 100.0, 2),
+        "P_in_ols_mean_7": round(p_in_ols_mean_7, 6),
+        "P_in_end_mean_7": round(p_in_end_mean_7, 6),
+        "ou_g0_rel_diff_pct_vs_eps": round(rel_err * 100.0, 2),
         "matched_nu_delta_slope_wide_raw": round(s_256 - s_192, 5),
+        "matched_nu_common_windows": common_windows,
         "runs": results,
     }
 
@@ -729,49 +951,82 @@ def eps_mean_safe(v: float) -> float:
     return v
 
 
+def _expect_rejection(name: str, fn, expected_substr: str) -> None:
+    """Run fn and require AssertionError containing expected_substr; unexpected-pass check is OUTSIDE the handler."""
+    caught = False
+    err_msg = ""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            fn()
+    except AssertionError as exc:
+        caught = True
+        err_msg = str(exc)
+    if not caught:
+        raise AssertionError(f"tamper test '{name}' NOT caught: corrupted input unexpectedly passed")
+    if expected_substr not in err_msg:
+        raise AssertionError(f"tamper test '{name}' failed for wrong reason: expected {expected_substr!r} in {err_msg!r}")
+
+
 def run_tamper_tests(data: dict) -> int:
-    """Confirm internal checks catch corrupted spectral slope, S2 identity, and Jensen order."""
+    """Confirm internal checks catch corrupted inputs; unexpected-pass assertions live strictly outside try/except."""
+    # Meta-check: verify _expect_rejection genuinely fails when given a no-op that passes.
+    meta_failed_as_expected = False
+    try:
+        _expect_rejection("meta_noop", lambda: None, "never")
+    except AssertionError as exc:
+        if "NOT caught" in str(exc):
+            meta_failed_as_expected = True
+    if not meta_failed_as_expected:
+        raise RuntimeError("_expect_rejection meta-check failed: unexpected pass did not raise")
+
     passed = 0
+
     # 1. Corrupt slope_wide fit
-    bad = copy.deepcopy(data)
-    bad["runs"][0]["fits"]["E_perp_wide"]["slope"] += 0.05
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            verify_theorem_4_dns_audit(bad)
-        raise AssertionError("tamper 1 not caught")
-    except AssertionError:
-        passed += 1
+    bad1 = copy.deepcopy(data)
+    bad1["runs"][0]["fits"]["E_perp_wide"]["slope"] += 0.05
+    _expect_rejection("slope_wide_corrupt", lambda: verify_theorem_4_dns_audit(bad1), "E_perp_wide slope mismatch")
+    passed += 1
+
     # 2. Corrupt S2 Elsasser parallelogram identity
-    bad = copy.deepcopy(data)
-    bad["runs"][3]["S2_p"][0] *= 1.05
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            verify_theorem_4_dns_audit(bad)
-        raise AssertionError("tamper 2 not caught")
-    except AssertionError:
-        passed += 1
-    # 3. Violate Jensen inequality on k_max * eta_K
-    bad = copy.deepcopy(data)
-    bad["runs"][4]["diagnostics"]["k_max_eta_K"] *= 0.80
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            verify_theorem_4_dns_audit(bad)
-        raise AssertionError("tamper 3 not caught")
-    except AssertionError:
-        passed += 1
+    bad2 = copy.deepcopy(data)
+    bad2["runs"][3]["S2_p"][0] *= 1.05
+    _expect_rejection("s2_identity_corrupt", lambda: verify_theorem_4_dns_audit(bad2), "S2 identity err")
+    passed += 1
+
+    # 3. Corrupt reported k_max * eta_K below sample-averaged Jensen LHS
+    bad3 = copy.deepcopy(data)
+    bad3["runs"][4]["diagnostics"]["k_max_eta_K"] *= 0.80
+    _expect_rejection("k_eta_corrupt", lambda: verify_theorem_4_dns_audit(bad3), "k_eta mismatch")
+    passed += 1
+
     # 4. Corrupt incomplete-gamma monotonicity test
-    try:
-        assert f_miss_arb(arb("1.2"), arb(5) / 3, arb(6), arb(1)).upper() < f_miss_arb(arb("1.5"), arb(5) / 3, arb(6), arb(1)).lower()
-        raise AssertionError("tamper 4 not caught")
-    except AssertionError:
-        passed += 1
-    # 5. Flip sign of asymptotic uniform-k bias
-    try:
-        assert phi_unif_arb(arb("0.1"), arb(1)).upper() < arb(0)
-        raise AssertionError("tamper 5 not caught")
-    except AssertionError:
-        passed += 1
-    print(f"\n=== TAMPER TESTS: {passed}/5 PASSED ===")
+    def _bad_fmiss() -> None:
+        assert f_miss_arb(arb("1.2"), arb(5) / 3, arb(6), arb(1)).upper() < f_miss_arb(arb("1.5"), arb(5) / 3, arb(6), arb(1)).lower(), "f_miss monotonicity"
+    _expect_rejection("f_miss_monotonicity_flipped", _bad_fmiss, "f_miss monotonicity")
+    passed += 1
+
+    # 5. Flip sign of asymptotic uniform-k bias factor
+    def _bad_phi() -> None:
+        assert phi_unif_arb(arb("0.1"), arb(1)).upper() < arb(0), "Phi_unif sign"
+    _expect_rejection("phi_unif_sign_flipped", _bad_phi, "Phi_unif sign")
+    passed += 1
+
+    # 6. Corrupt E_kz bin sum (breaks retained-mode consistency for physical eps_perp)
+    bad6 = copy.deepcopy(data)
+    bad6["runs"][0]["E_kz"][0] *= 1.05
+    _expect_rejection("ekz_sum_corrupt", lambda: verify_theorem_4_dns_audit(bad6), "E_kz sum mismatch")
+    passed += 1
+
+    # 7. Old unrestricted Prop. 3.2(2) equivalence tested on collinear a=(2,0,0), b=(1,0,0)
+    def _old_prop32_claim() -> None:
+        sc = Fraction(4, 5)
+        sr = Fraction(3, 5)
+        sin_ub, sin_z = Fraction(0), Fraction(0)
+        assert (sin_ub >= sin_z) == (abs(sr) >= abs(sc)), "Prop 3.2(2) unrestricted claim"
+    _expect_rejection("prop32_old_collinear_claim", _old_prop32_claim, "Prop 3.2(2) unrestricted claim")
+    passed += 1
+
+    print(f"\n=== TAMPER TESTS: {passed}/7 PASSED (meta-check ok) ===")
     return passed
 
 
