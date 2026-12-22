@@ -5,13 +5,14 @@ Certified verification script for PC-004206 partial result:
     rigorous per-shell modal dissipation-closure bounds (all retained shells
     incl. shell 43 at N=128) alongside shell-center statistics, conditional
     incomplete-Gamma missed-dissipation model fractions, Gauss-circle
-    shell-multiplicity correction, and Jensen-inequality inflation of
-    sample-averaged k_max * eta_K.
+    shell-multiplicity correction (full shell 5 requires K > sqrt(29), N >= 17),
+    and Jensen-inequality inflation of sample-averaged k_max * eta_K.
   - Theorem 2: Exact weighted log-log OLS viscous-dissipation bias identity,
     continuum closed-form bias functions Phi_gamma(delta) (uniform-k) and
     Phi_gamma^log(delta) (log-uniform), exact asymptotic limits (O(1)
     inconsistency vs O(1/ln^2(1/delta))), and certified minimum grid sizes
-    N_min to separate GS95 (-5/3) from Boldyrev (-3/2).
+    N_min to separate GS95 (-5/3) from Boldyrev (-3/2) for BOTH continuum
+    measures and discrete integer Fourier bins k=4..k2.
   - Theorem 3: Exact one-parameter RMHD rescaling-symmetry family (including
     exact delta > 0 tearing-separation threshold; finite-Rm factor scoped to
     model assumptions), exact pointwise alignment--cross-helicity--residual-
@@ -22,8 +23,10 @@ Certified verification script for PC-004206 partial result:
   - Theorem 4: Audited finite-sample reanalysis of all 7 sanitized 3D MHD DNS
     runs stored in data/dns_runs.json.gz (3 unresolved initial runs, 1
     matched-nu refinement run with common-wavenumber comparison and transient
-    caveats, and 3 resolved runs with K_int*eta_K in [1.098, 1.150]).
-  - Negative / tamper self-tests (with unexpected-pass check outside handler).
+    caveats, and 3 resolved runs with K_int*eta_K in [1.098, 1.150]), using
+    actual recorded precision intervals (6-sig eps_u+eps_b cross-checked for
+    overlap/containment against 8-sig ts_eps mean, 8-sig E_tot and E_kz).
+  - Negative / tamper self-tests (10/10, unexpected-pass check outside handler).
 
 All analytical bounds and limits are certified using 265-bit (dps=80)
 python-flint ball arithmetic (flint.arb) with strict outward decimal rounding.
@@ -83,8 +86,27 @@ def assert_arb_eq(a: arb, b: arb, tol: str = "1e-50", msg: str = "") -> None:
     assert diff.upper() < arb(tol), f"arb mismatch {msg}: |a-b|={diff}, tol={tol}"
 
 
-def json_ulp_ball(x: float) -> arb:
-    """Enclose a JSON float printed at ~8 sig. digits with conservative 1e-6 rel + 1e-12 abs margin."""
+def sig_ulp_ball(x: float, sig_digits: int) -> arb:
+    """Outward ball enclosing a float formatted at C++ std::setprecision(sig_digits) (defaultfloat).
+
+    Uses half-ulp = 5 * 10^(floor(log10|x|) - sig_digits) plus a 1e-14*|x| IEEE-754 guard.
+    At a power-of-10 rounding boundary this is conservative (at most 10x wider than needed).
+    Exact 0.0 returns arb(0) (callers must verify 0.0 is mathematically exact, not underflowed).
+    """
+    val = arb(repr(x))
+    if x == 0.0:
+        return val
+    d = abs(Decimal(repr(x)))
+    mant = f"{d:e}".split("e")[0].replace(".", "").rstrip("0")
+    assert len(mant) <= sig_digits, f"value {x!r} has {len(mant)} sig digits > {sig_digits}"
+    e = d.adjusted()
+    half_ulp = arb(f"5e{e - sig_digits}")
+    rad = half_ulp + abs(val) * arb("1e-14")
+    return arb(val.mid(), val.rad() + rad)
+
+
+def legacy_rel_ulp_ball(x: float) -> arb:
+    """Deprecated rev-1 1e-6 rel + 1e-12 abs ball (retained solely for negative/tamper test #8)."""
     val = arb(repr(x))
     rad = abs(val) * arb("1e-6") + arb("1e-12")
     return arb(val.mid(), val.rad() + rad)
@@ -202,6 +224,20 @@ def phi_log_arb(delta: arb, gamma: arb) -> arb:
     return cov / var_t
 
 
+def phi_discrete_arb(k1: int, k2: int, gamma: arb, inv_k_weight: bool = False) -> arb:
+    """Exact discrete bias factor Cov_w(ln k, (k/k2)^gamma) / Var_w(ln k) on integer bins k=k1..k2."""
+    ks = [arb(k) for k in range(k1, k2 + 1)]
+    ws = [arb(1) / k if inv_k_weight else arb(1) for k in ks]
+    sw = sum(ws, arb(0))
+    ls = [k.log() for k in ks]
+    us = [(k / arb(k2)) ** gamma for k in ks]
+    ml = sum((w * l for w, l in zip(ws, ls)), arb(0)) / sw
+    mu = sum((w * u for w, u in zip(ws, us)), arb(0)) / sw
+    cov = sum((w * (l - ml) * (u - mu) for w, l, u in zip(ws, ls, us)), arb(0)) / sw
+    var = sum((w * (l - ml) ** 2 for w, l in zip(ws, ls)), arb(0)) / sw
+    return cov / var
+
+
 def f_miss_arb(xK: arb, p: arb, beta: arb, gamma: arb) -> arb:
     """Exact regularized upper incomplete gamma Q((3-p)/gamma, beta * xK^gamma)."""
     s = (arb(3) - p) / gamma
@@ -228,10 +264,19 @@ def verify_theorem_1_galerkin() -> dict:
     print(f"GS95 pure-power-law coeff (2/3)^(3/4) in [{gs_coef_lo}, {gs_coef_hi}]")
     print(f"B06  pure-power-law coeff (3/4)^(2/3) in [{b06_coef_lo}, {b06_coef_hi}]")
 
-    # 1b. Certified Gauss-circle lround counts (k=4 vs k=5 sawtooth) and exact max retained shell (incl. shell 43 at N=128)
+    # 1b. Certified Gauss-circle lround counts (k=4 vs k=5 sawtooth), full-shell threshold K > sqrt(29),
+    # and exact max retained shell (incl. shell 43 at N=128)
+    st16 = exact_shell_stats(16)
+    st17 = exact_shell_stats(17)
     st128 = exact_shell_stats(128)
     st192 = exact_shell_stats(192)
     st256 = exact_shell_stats(256)
+    # Full-shell verification for shell k=5 under strict |k|_2 < K = N/3:
+    # At N=16 (K=16/3 > 5), 9*kp2 < 256 => kp2 <= 28, excluding the 8 sites (+/-5,+/-2), (+/-2,+/-5) at kp2=29.
+    shell5_all_r2 = sorted({kx * kx + ky * ky for kx in range(-7, 8) for ky in range(-7, 8) if kx * kx + ky * ky > 0 and int(math.floor(math.sqrt(kx * kx + ky * ky) + 0.5)) == 5})
+    assert shell5_all_r2 == [25, 26, 29], f"unexpected shell-5 r^2 values: {shell5_all_r2}"
+    assert st16[4] == (32, 13, 20) and st16[5] == (20, 25, 26), f"unexpected N=16 shells: {st16[4]}, {st16[5]}"
+    assert st17[5] == (28, 25, 29), f"unexpected N=17 shell 5: {st17[5]}"
     assert max(st128) == 43 and st128[43] == (40, 1808, 1818)
     assert max(st192) == 64 and max(st256) == 85
     assert st128[1][1:] == (1, 2) and st128[2][1:] == (4, 5) and st128[3][1:] == (8, 10)
@@ -241,10 +286,12 @@ def verify_theorem_1_galerkin() -> dict:
     r4 = arb(c256[4]) / (arb(2) * arb.pi() * arb(4))
     r5 = arb(c256[5]) / (arb(2) * arb.pi() * arb(5))
     jump45 = r4 / r5
+    assert_arb_eq(jump45, arb(10) / arb(7), tol="1e-55", msg="shell-count factor ratio 10/7")
     print(
-        f"Gauss-circle lround counts: N2D(4)={c256[4]} (ratio [{floor_str(r4,4)}, {ceil_str(r4,4)}]), "
+        f"Gauss-circle lround counts (full shell 5 requires K > sqrt(29), i.e., N >= 17; N=16 gives N2D(5)={st16[5][0]}): "
+        f"N2D(4)={c256[4]} (ratio [{floor_str(r4,4)}, {ceil_str(r4,4)}]), "
         f"N2D(5)={c256[5]} (ratio [{floor_str(r5,4)}, {ceil_str(r5,4)}]), "
-        f"jump N2D(4)/4 / (N2D(5)/5) in [{floor_str(jump45,4)}, {ceil_str(jump45,4)}]"
+        f"geometric factor ratio [N2D(4)/(2*pi*4)]/[N2D(5)/(2*pi*5)] = 10/7 in [{floor_str(jump45,5)}, {ceil_str(jump45,5)}] multiplying E_c(4)/E_c(5)"
     )
     print(
         f"Exact retained max rounded shell (9*(kx^2+ky^2) < N^2): "
@@ -292,7 +339,9 @@ def verify_theorem_1_galerkin() -> dict:
         "b06_powerlaw_const": [b06_coef_lo, b06_coef_hi],
         "gauss_circle_n4": c256[4],
         "gauss_circle_n5": c256[5],
-        "gauss_circle_jump_4_vs_5": [floor_str(jump45, 5), ceil_str(jump45, 5)],
+        "gauss_circle_n5_at_N16": st16[5][0],
+        "gauss_circle_n5_full_threshold": "K > sqrt(29) (N >= 17)",
+        "gauss_circle_shell_factor_ratio_4_over_5": [floor_str(jump45, 5), ceil_str(jump45, 5)],
         "max_retained_shell": {"128": max(st128), "192": max(st192), "256": max(st256)},
         "n128_shell43": {"N2D": st128[43][0], "min_kp2": st128[43][1], "max_kp2": st128[43][2]},
         "f_miss_table_conditional_model": fmiss_table,
@@ -365,10 +414,17 @@ def verify_theorem_2_ols_bias() -> dict:
         assert abs(s_ols - (-p_true + bias_exact)) < 1e-13, f"OLS identity failed at g={g_true}"
 
     # 2d. Certified resolution bounds N_min to keep |bias| < tol (1/12 half-gap, 1/24 quarter-gap)
-    # for beta=6.0, gamma=1.0, k1=4, K*eta_K=1.15, N=3*K
-    nmin_table = {}
+    # for beta=6.0, gamma=1.0, k1=4, K*eta_K=1.15, N=3*K:
+    # BOTH continuum measures (uniform-in-k du/(1-delta) and log-uniform du/(u*T))
+    # AND exact discrete integer Fourier bins k=4..40 (delta=0.1) and k=4..400 (delta=0.01).
+    phi_conv = phi_discrete_arb(4000, 40000, arb(1), inv_k_weight=False)
+    assert abs(phi_conv - phi_unif_arb(arb("0.1"), arb(1))).upper() < arb("1e-4"), "discrete->continuum limit mismatch"
+
+    print("Continuum measures [du/(1-delta) and du/(u*ln(1/delta))]:")
+    nmin_cont = {}
+    nmin_disc = {}
     for tol_name, tol_val in [("half_gap_1_12", arb(1) / arb(12)), ("quarter_gap_1_24", arb(1) / arb(24))]:
-        for d_str in ("0.1", "0.01"):
+        for d_str, k2_int in [("0.1", 40), ("0.01", 400)]:
             d = arb(d_str)
             pu = phi_unif_arb(d, arb(1))
             pl = phi_log_arb(d, arb(1))
@@ -378,7 +434,7 @@ def verify_theorem_2_ols_bias() -> dict:
             N_u = arb(3) * arb("1.15") * k2 / x2_u
             N_l = arb(3) * arb("1.15") * k2 / x2_l
             key = f"{tol_name}_delta_{d_str}"
-            nmin_table[key] = {
+            nmin_cont[key] = {
                 "phi_unif": [floor_str(pu, 6), ceil_str(pu, 6)],
                 "phi_log": [floor_str(pl, 6), ceil_str(pl, 6)],
                 "x2_max_unif": ceil_str(x2_u, 5),
@@ -389,13 +445,59 @@ def verify_theorem_2_ols_bias() -> dict:
                 "N_min_log_cert_lb": floor_str(N_l, 1),
             }
             print(
-                f"  {key:28s}: Phi_u>={floor_str(pu,5)} x2_u<={ceil_str(x2_u,5)} N_min_u>={floor_str(N_u,1)} (int {nmin_table[key]['N_min_unif']}) "
-                f"| Phi_l>={floor_str(pl,5)} x2_l<={ceil_str(x2_l,5)} N_min_l>={floor_str(N_l,1)} (int {nmin_table[key]['N_min_log']})"
+                f"  {key:28s}: Phi_u>={floor_str(pu,5)} x2_u<={ceil_str(x2_u,5)} N_min_u>={floor_str(N_u,1)} (int {nmin_cont[key]['N_min_unif']}) "
+                f"| Phi_l>={floor_str(pl,5)} x2_l<={ceil_str(x2_l,5)} N_min_l>={floor_str(N_l,1)} (int {nmin_cont[key]['N_min_log']})"
             )
+
+    print("Discrete integer Fourier bins k=4..k2 [equal-weight w_k=1 and weighted w_k=1/k]:")
+    disc_bias_4140_str = ""
+    disc_bias_4139_str = ""
+    for tol_name, tol_val in [("half_gap_1_12", arb(1) / arb(12)), ("quarter_gap_1_24", arb(1) / arb(24))]:
+        for d_str, k2_int in [("0.1", 40), ("0.01", 400)]:
+            pd1 = phi_discrete_arb(4, k2_int, arb(1), inv_k_weight=False)
+            pdk = phi_discrete_arb(4, k2_int, arb(1), inv_k_weight=True)
+            x2_d1 = tol_val / (arb(6) * pd1)
+            x2_dk = tol_val / (arb(6) * pdk)
+            N_d1 = arb(3) * arb("1.15") * arb(k2_int) / x2_d1
+            N_dk = arb(3) * arb("1.15") * arb(k2_int) / x2_dk
+            N_d1_int = int(arb_bounds_dec(N_d1)[1].to_integral_value(rounding=ROUND_CEILING))
+            N_dk_int = int(arb_bounds_dec(N_dk)[1].to_integral_value(rounding=ROUND_CEILING))
+            # Verify exact integer threshold transition: |bias(N-1)| >= tol and |bias(N)| < tol
+            def _disc_bias(N_val: int, phi_val: arb, k2_v: int) -> arb:
+                return arb(6) * phi_val * (arb(k2_v) * arb("1.15") / (arb(N_val) / arb(3)))
+            assert _disc_bias(N_d1_int - 1, pd1, k2_int).lower() >= tol_val.upper()
+            assert _disc_bias(N_d1_int, pd1, k2_int).upper() < tol_val.lower()
+            assert _disc_bias(N_dk_int - 1, pdk, k2_int).lower() >= tol_val.upper()
+            assert _disc_bias(N_dk_int, pdk, k2_int).upper() < tol_val.lower()
+            key = f"{tol_name}_k_4_{k2_int}"
+            nmin_disc[key] = {
+                "phi_eq": [floor_str(pd1, 6), ceil_str(pd1, 6)],
+                "phi_invk": [floor_str(pdk, 6), ceil_str(pdk, 6)],
+                "x2_max_eq": ceil_str(x2_d1, 5),
+                "x2_max_invk": ceil_str(x2_dk, 5),
+                "N_min_eq": N_d1_int,
+                "N_min_eq_cert_lb": floor_str(N_d1, 1),
+                "N_min_invk": N_dk_int,
+                "N_min_invk_cert_lb": floor_str(N_dk, 1),
+            }
+            if tol_name == "half_gap_1_12" and k2_int == 40:
+                b4139 = _disc_bias(4139, pd1, 40)
+                b4140 = _disc_bias(4140, pd1, 40)
+                assert N_d1_int == 4140
+                disc_bias_4139_str = f"[{floor_str(b4139, 10)}, {ceil_str(b4139, 10)}]"
+                disc_bias_4140_str = f"[{floor_str(b4140, 10)}, {ceil_str(b4140, 10)}]"
+            print(
+                f"  {key:28s}: Phi_eq>={floor_str(pd1,5)} x2_eq<={ceil_str(x2_d1,5)} N_min_eq>={floor_str(N_d1,1)} (int {N_d1_int}) "
+                f"| Phi_1/k>={floor_str(pdk,5)} x2_1/k<={ceil_str(x2_dk,5)} N_min_1/k>={floor_str(N_dk,1)} (int {N_dk_int})"
+            )
+    print(f"  Check k=4..40, w=1, tol=1/12: |bias(4139)| in {disc_bias_4139_str} >= 1/12, |bias(4140)| in {disc_bias_4140_str} < 1/12 (vs continuum 4231)")
     return {
         "asymptotic_limits": asymp,
         "asymptotic_bias_g1_b6_rho05_xK115": "-0.8625",
-        "nmin_table": nmin_table,
+        "discrete_k_4_40_bias_4139": disc_bias_4139_str,
+        "discrete_k_4_40_bias_4140": disc_bias_4140_str,
+        "nmin_table_continuum": nmin_cont,
+        "nmin_table_discrete": nmin_disc,
     }
 
 
@@ -595,17 +697,28 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
         nu = r["nu"]
         assert r["eta"] == nu, f"Pm != 1 in {rid}"
         d = r["diagnostics"]
-        eps_tot = d["eps_u"] + d["eps_b"]
-        eps_tots.append(eps_tot)
-        eta_mean = (nu ** 3 / eps_tot) ** 0.25
+        eps_ub_sum = d["eps_u"] + d["eps_b"]
 
-        # Check time series mean & Jensen inequality on k_max * eta_K
+        # Check time series mean, actual-precision interval overlap, & Jensen inequality on k_max * eta_K
         ts_t = r["ts_t"]
         ts_eps = r["ts_eps"]
         avg_idx = [j for j, tv in enumerate(ts_t) if tv >= r["t_avg_start"] - 1e-9]
         assert len(avg_idx) == r["n_samples"], f"sample count mismatch {rid}"
+        for j in avg_idx:
+            assert ts_eps[j] > 0.0, f"nonpositive ts_eps sample in {rid}"
         eps_ts_mean = sum(ts_eps[j] for j in avg_idx) / len(avg_idx)
-        assert abs(eps_ts_mean - eps_tot) < 5e-5, f"eps_tot mismatch {rid}"
+        # Actual recorded precision intervals: 6-sig eps_u + 6-sig eps_b vs 8-sig ts_eps mean
+        eps_ub6_a = sig_ulp_ball(d["eps_u"], 6) + sig_ulp_ball(d["eps_b"], 6)
+        eps_ts8_a = sum((sig_ulp_ball(ts_eps[j], 8) for j in avg_idx), arb(0)) / arb(len(avg_idx))
+        assert eps_ub6_a.overlaps(eps_ts8_a), f"dissipation interval disjoint in {rid}: {eps_ub6_a} vs {eps_ts8_a}"
+        assert eps_ub6_a.lower() <= eps_ts8_a.lower() and eps_ts8_a.upper() <= eps_ub6_a.upper(), (
+            f"8-sig ts_eps mean not contained in 6-sig eps_u+eps_b in {rid}"
+        )
+        # Use tighter 8-sig-digit ts_eps mean enclosure as primary dissipation input
+        eps_tot = eps_ts_mean
+        eps_tots.append(eps_tot)
+        eta_mean = (nu ** 3 / eps_tot) ** 0.25
+        assert abs(eps_ts_mean - eps_ub_sum) < 1.05e-6, f"eps_tot mismatch {rid}"
         k_eta_jensen_lhs = sum(kd * ((nu ** 3 / ts_eps[j]) ** 0.25) for j in avg_idx) / len(avg_idx)
         k_eta_jensen_rhs = kd * ((nu ** 3 / eps_mean_safe(eps_ts_mean)) ** 0.25)
         assert k_eta_jensen_lhs > k_eta_jensen_rhs, f"Jensen inequality failed {rid}"
@@ -673,19 +786,22 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
                 hi_a = mid_a
         alpha_max_k4_sc = lo_a
 
-        # (B) Rigorous per-shell modal bounds in arb (with JSON rounding margin) over ALL retained shells [4..max_shell]
+        # (B) Rigorous per-shell modal bounds in arb (actual printed precision: 8-sig ts_eps mean, E_kz, E_tot;
+        # cross-checked overlapping 6-sig eps_u + eps_b above) over ALL retained shells [4..max_shell]
         nu_a = arb(repr(nu))
-        eps_a = json_ulp_ball(d["eps_u"]) + json_ulp_ball(d["eps_b"])
+        eps_a = eps_ts8_a
         eps_par_a = arb(0)
         for z, ez in zip(r["kz"], r["E_kz"]):
-            eps_par_a += arb(2) * nu_a * arb(int(z) * int(z)) * json_ulp_ball(ez)
+            if ez == 0.0:
+                assert 9 * int(z) * int(z) >= N * N, f"unexpected zero E_kz at z={z}, N={N} in {rid}"
+            eps_par_a += arb(2) * nu_a * arb(int(z) * int(z)) * sig_ulp_ball(ez, 8)
         f_perp_phys_a = (eps_a - eps_par_a) / eps_a
         eps_13_lb = arb(0)
         eps_13_ub = arb(0)
         eps_ge4_bins_lb = arb(0)
         for k, e in zip(kp, Et):
             ki = int(k)
-            eb = json_ulp_ball(e)
+            eb = sig_ulp_ball(e, 8)
             if ki <= 3:
                 eps_13_lb += arb(2) * nu_a * arb(st[ki][1]) * eb
                 eps_13_ub += arb(2) * nu_a * arb(st[ki][2]) * eb
@@ -698,7 +814,7 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
         f_ub_dec = arb_bounds_dec(f_ge4_phys_ub_a)[1]
         assert f_lb_dec <= f_ub_dec, f"modal f_ge4 bound inversion {rid}: {f_lb_dec} > {f_ub_dec}"
 
-        Ec4_a = json_ulp_ball(Et[3]) * (arb(2) * arb.pi() * arb(4)) / arb(st[4][0])
+        Ec4_a = sig_ulp_ball(Et[3], 8) * (arb(2) * arb.pi() * arb(4)) / arb(st[4][0])
         Ec4_hi = arb(str(arb_bounds_dec(Ec4_a)[1]))
         eps_lo = arb(str(arb_bounds_dec(eps_a)[0]))
         f_lb_arb = arb(str(f_lb_dec))
@@ -770,11 +886,15 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
         s2u = r["S2_u"]
         loc_z2u = [math.log(s2u[i + 1] / s2u[i]) / math.log(rp[i + 1] / rp[i]) for i in range(len(rp) - 1)]
 
-        # Conditional incomplete-gamma model fraction in arb (with JSON rounding margin)
+        # Conditional incomplete-gamma model fraction in arb (from 8-sig ts_eps mean enclosure)
         xK_int_a = arb(K) * ((nu_a ** 3 / eps_a) ** (arb(1) / arb(4)))
         xK_exact_a = (arb(N) / arb(3)) * ((nu_a ** 3 / eps_a) ** (arb(1) / arb(4)))
-        q_miss_int_hi = ceil_str(f_miss_arb(xK_int_a, arb(5) / 3, arb(6), arb(1)), 5)
-        q_miss_exact_hi = ceil_str(f_miss_arb(xK_exact_a, arb(5) / 3, arb(6), arb(1)), 5)
+        q_miss_int_a = f_miss_arb(xK_int_a, arb(5) / 3, arb(6), arb(1))
+        q_miss_exact_a = f_miss_arb(xK_exact_a, arb(5) / 3, arb(6), arb(1))
+        q_miss_int_lo = floor_str(q_miss_int_a, 5)
+        q_miss_int_hi = ceil_str(q_miss_int_a, 5)
+        q_miss_exact_lo = floor_str(q_miss_exact_a, 5)
+        q_miss_exact_hi = ceil_str(q_miss_exact_a, 5)
 
         # Stationarity drift and energy-budget proxy P_in = eps_bar + dE/dt over averaging window
         eu_ts = r["ts_Eu"]
@@ -817,6 +937,11 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             "Rm_eff": d["Rm_eff"],
             "S_L": d["S_L"],
             "eps_tot": round(eps_tot, 6),
+            "eps_ub6_bounds": [floor_str(eps_ub6_a, 7), ceil_str(eps_ub6_a, 7)],
+            "eps_ts8_bounds": [floor_str(eps_ts8_a, 9), ceil_str(eps_ts8_a, 9)],
+            "eps_ts8_mid": float(eps_ts8_a.mid().str(14, radius=False)),
+            "eps_ts8_rad": float(eps_ts8_a.rad().str(6, radius=False)),
+            "eps_intervals_overlap": True,
             "eps_std": round(eps_std, 4),
             "dEdt_ols": round(dEdt_ols, 4),
             "dEdt_end": round(dEdt_end, 4),
@@ -848,7 +973,9 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             "slope_mid_corr": round(fm_c[0], 5),
             "tail_ratio_D": round(tail_ratio_D, 4),
             "pileup_ratio_Km5": round(pileup_ratio_k5, 4),
+            "q_miss_cond_beta6_p53_Kint_bounds": [q_miss_int_lo, q_miss_int_hi],
             "q_miss_cond_beta6_p53_Kint_hi": q_miss_int_hi,
+            "q_miss_cond_beta6_p53_Kexact_bounds": [q_miss_exact_lo, q_miss_exact_hi],
             "q_miss_cond_beta6_p53_Kexact_hi": q_miss_exact_hi,
             "expfit_g1": {"p": round(p_g1, 4), "beta": round(beta_g1, 4), "r2": round(r2_g1, 5), "rmse": round(rmse_g1, 4)},
             "expfit_gamma_scan": gamma_scan,
@@ -871,7 +998,7 @@ def verify_theorem_4_dns_audit(data: dict) -> dict:
             "max_s2_identity_err": max_s2_err,
         }
         print(
-            f"  {rid:27s} K_max={max_shell:2d} xK_int={xK_int:.4f} (jensen+{jensen_pct:4.2f}%) "
+            f"  {rid:27s} K_max={max_shell:2d} eps_ov=ok(rad={eps_ts8_a.rad().str(3, radius=False)}) xK_int={xK_int:.4f} (jensen+{jensen_pct:4.2f}%) "
             f"s_w_c={fw_c[0]:+.4f} a_sc={alpha_max_k4_sc:.3f} a_mod<={ceil_str(hi_m,4)} "
             f"exc={max_excess_ratio:.3f}@k={max_excess_k:2d} D_tail={tail_ratio_D:.3f} "
             f"p_g1={p_g1:.3f} beta_g1={beta_g1:+.3f} P_ols={P_in_ols:.3f}"
@@ -1026,7 +1153,36 @@ def run_tamper_tests(data: dict) -> int:
     _expect_rejection("prop32_old_collinear_claim", _old_prop32_claim, "Prop 3.2(2) unrestricted claim")
     passed += 1
 
-    print(f"\n=== TAMPER TESTS: {passed}/7 PASSED (meta-check ok) ===")
+    # 8. Old rev-1 1e-6 relative margin on 6-sig eps_u + eps_b is disjoint from 8-sig ts_eps mean at N=256
+    def _old_eps_overlap() -> None:
+        checked = 0
+        for r in data["runs"]:
+            if r["N"] == 256:
+                d = r["diagnostics"]
+                idx = [j for j, tv in enumerate(r["ts_t"]) if tv >= r["t_avg_start"] - 1e-9]
+                old_b = legacy_rel_ulp_ball(d["eps_u"]) + legacy_rel_ulp_ball(d["eps_b"])
+                ts8_b = sum((sig_ulp_ball(r["ts_eps"][j], 8) for j in idx), arb(0)) / arb(len(idx))
+                assert old_b.overlaps(ts8_b), f"legacy eps ball disjoint in {r['run_id']}"
+                checked += 1
+        assert checked == 3
+    _expect_rejection("legacy_eps_ball_disjoint_N256", _old_eps_overlap, "legacy eps ball disjoint")
+    passed += 1
+
+    # 9. Claiming full shell-5 count N2D(5)=28 under strict |k|_2 < K = N/3 at N=16 (K=16/3 > 5)
+    def _bad_shell5_N16() -> None:
+        assert exact_shell_stats(16)[5][0] == 28, "shell-5 incomplete at N=16"
+    _expect_rejection("shell5_full_count_at_N16", _bad_shell5_N16, "shell-5 incomplete at N=16")
+    passed += 1
+
+    # 10. Claiming |bias(N=4139)| < 1/12 on discrete bins k=4..40 (fails; threshold is 4140, continuum is 4231)
+    def _bad_disc_4139() -> None:
+        pd = phi_discrete_arb(4, 40, arb(1), inv_k_weight=False)
+        bias_4139 = arb(6) * pd * (arb(40) * arb("1.15") / (arb(4139) / arb(3)))
+        assert bias_4139.upper() < (arb(1) / arb(12)).lower(), "discrete N=4139 exceeds 1/12"
+    _expect_rejection("discrete_N4139_bias_check", _bad_disc_4139, "discrete N=4139 exceeds 1/12")
+    passed += 1
+
+    print(f"\n=== TAMPER TESTS: {passed}/10 PASSED (meta-check ok) ===")
     return passed
 
 

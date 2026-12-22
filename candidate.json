@@ -7,7 +7,8 @@
   "main_results": {
     "gs95_powerlaw_resolution_coeff": "[0.737787, 0.737788]",
     "boldyrev_powerlaw_resolution_coeff": "[0.825481, 0.825482]",
-    "gauss_circle_jump_k4_vs_k5": "[1.4285, 1.4286]",
+    "gauss_circle_n5_full_shell_threshold": "K > sqrt(29) (N >= 17 under strict |k|_2 < K = N/3; N=16 gives N_2D(5)=20)",
+    "gauss_circle_shell_factor_ratio_4_over_5": "10/7 in [1.42857, 1.42858] multiplying E_c(4)/E_c(5)",
     "n128_extra_retained_shell43": "N_2D(43)=40, k_perp^2 in [1808, 1818]",
     "incomplete_gamma_fmiss_conditional_model_beta6_gs95": {
       "unresolved_K_int_xK_0.3330": "[0.21676, 0.21677]",
@@ -16,13 +17,21 @@
       "resolved_K_int_xK_1.1503": "[0.00224, 0.00225]"
     },
     "uniform_k_ols_asymptotic_bias_b6_rho05_xK115_g1": "-69/80 = -0.8625",
-    "min_N_half_gap_1_12_delta_0.1_b6_g1_xK115": {
-      "uniform_k": 4231,
-      "log_uniform": 3579
+    "min_N_half_gap_1_12_continuum_delta_0.1_b6_g1_xK115": {
+      "uniform_k_continuum": 4231,
+      "log_uniform_continuum": 3579
     },
-    "min_N_half_gap_1_12_delta_0.01_b6_g1_xK115": {
-      "uniform_k": 29068,
-      "log_uniform": 16306
+    "min_N_half_gap_1_12_continuum_delta_0.01_b6_g1_xK115": {
+      "uniform_k_continuum": 29068,
+      "log_uniform_continuum": 16306
+    },
+    "min_N_half_gap_1_12_discrete_k_4_40_b6_g1_xK115": {
+      "equal_weight_w1": 4140,
+      "weighted_w_inv_k": 3442
+    },
+    "min_N_half_gap_1_12_discrete_k_4_400_b6_g1_xK115": {
+      "equal_weight_w1": 28762,
+      "weighted_w_inv_k": 15723
     },
     "rmhd_tearing_separation_threshold": "delta > 0 (zeta_res - zeta_D = 9*delta / (4*(1+delta)*(2+5*delta)); 2/21 at delta=1/8; bare scaling factor at Rm=4331.14, Pm=1 in [1.8211, 1.8212] within model assumptions)",
     "prop32_collinear_example": "a=(2,0,0), b=(1,0,0): sigma_c=4/5, sigma_r=3/5, sin(theta^ub)=sin(theta)=0",
@@ -47,11 +56,11 @@
   "verification": {
     "script": "verify.sh",
     "output": "check_output.txt",
-    "precision": "python-flint arb 80 decimal digits (>265 bits) with outward decimal rounding and 1e-6 rel + 1e-12 abs JSON margin",
+    "precision": "python-flint arb 80 decimal digits (>265 bits) with outward decimal rounding and actual archive formatting precision (8-sig ts_eps mean cross-checked for overlap/containment against 6-sig eps_u+eps_b; 8-sig E_tot and E_kz; 1e-14 rel IEEE-754 guard)",
     "data_archive": "data/dns_runs.json.gz",
     "data_gz_sha256": "e21b7191075f74e434884f8802567b2689587fcdc29ae251c36900cf02e0be56",
     "data_raw_sha256": "38c8da6fd5c3c004b16e4e6c15ad3349129ed1f6f0041a9cf35278645517068f",
-    "tamper_tests_passed": 7
+    "tamper_tests_passed": 10
   },
   "references": [
     "https://doi.org/10.3847/1538-4357/ab8f2a",
